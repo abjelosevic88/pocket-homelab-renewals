@@ -61,6 +61,8 @@ Everything found is added with `needs_check: true`, `source`, `source_ref`, `sou
 
 Pocket Move can copy your renewals and their history out and bring them in (`GET /pocket/portable`; link scopes `move:export` / `move:import`). Imports only add; a second run of the same file adds nothing.
 
+Pocket Insights reads `GET /pocket/records` (`pocket:records`): every renewal and every time one was renewed, cut down to listed fields only (title, kind and group, holder, provider, start and end dates, how often it renews, cost in cents with its currency, status, ids of the Money transaction, calendar event, task, document and contact it links to). Never numbers, renewal or source links, notes or document titles. The allowlist is in `meta.fields`; that scope opens nothing else, and `move:export` does not open this route.
+
 ## Pocket Core
 
 Renewals offers `renewals:read` (overview, due, day, search, travel, kinds, holders, renewals, history) and `renewals:write` (`POST /renewals`, `PUT/DELETE /renewals/{id}` and `POST /renewals/{id}/renew` for what that app added). Everything else answers 403 to a link token.
