@@ -17,7 +17,7 @@ import (
 )
 
 // fakeCapCore is a Pocket Core that vouches for link tokens
-// pcx_<alice|bob>_<search|day|widget|capture|read|write> from Pocket Hub
+// pcx_<alice|bob>_<search|day|widget|capture|waiting|decide|read|write> from Pocket Hub
 // and remembers the manifest Renewals registers with.
 type fakeCapCore struct {
 	*httptest.Server
@@ -29,7 +29,7 @@ func newCapApp(t *testing.T) (*app, *fakeCapCore) {
 	t.Helper()
 	fc := &fakeCapCore{}
 	scopes := map[string]string{"search": core.ScopeSearch, "day": core.ScopeDay, "widget": core.ScopeWidget, "capture": core.ScopeCapture,
-		"read": "renewals:read", "write": "renewals:write"}
+		"waiting": core.ScopeWaiting, "decide": core.ScopeDecide, "read": "renewals:read", "write": "renewals:write"}
 	fc.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -530,7 +530,27 @@ func TestManifestCapabilities(t *testing.T) {
 	for _, o := range m["offers"].([]any) {
 		offered[o.(map[string]any)["scope"].(string)] = true
 	}
-	for _, sc := range []string{"renewals:read", "renewals:write", core.ScopeSearch, core.ScopeDay, core.ScopeWidget, core.ScopeCapture} {
+	// what waits, and what can be done about it
+	waiting, _ := m["waiting"].(map[string]any)
+	if waiting == nil || waiting["what"] == "" || len(waiting["kinds"].([]any)) != 2 {
+		t.Fatalf("waiting: %v", waiting)
+	}
+	for i, want := range []struct {
+		kind    string
+		actions []string
+	}{{"renewal", []string{"renewed", "archive"}}, {"found", []string{"keep", "dismiss"}}} {
+		k := waiting["kinds"].([]any)[i].(map[string]any)
+		acts := k["actions"].([]any)
+		if k["kind"] != want.kind || k["one"] == "" || k["many"] == "" || len(acts) != len(want.actions) {
+			t.Fatalf("waiting kind %d: %v", i, k)
+		}
+		for j, word := range want.actions {
+			if act := acts[j].(map[string]any); act["action"] != word || act["label"] == "" || act["what"] == "" {
+				t.Fatalf("waiting action %s: %v", word, act)
+			}
+		}
+	}
+	for _, sc := range []string{"renewals:read", "renewals:write", core.ScopeSearch, core.ScopeDay, core.ScopeWidget, core.ScopeCapture, core.ScopeWaiting, core.ScopeDecide} {
 		if !offered[sc] {
 			t.Errorf("%s is not offered", sc)
 		}

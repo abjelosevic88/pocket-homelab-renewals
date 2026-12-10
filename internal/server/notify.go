@@ -34,11 +34,15 @@ func (s *Server) pushes(ctx context.Context) {
 	}
 }
 
+// renewsItself: it is on auto-renew and has a term to move on by, so the
+// daily check moves it on once it has run out (rollOn) and nobody has to.
+func renewsItself(r store.Renewal) bool { return r.AutoRenews && r.RenewN > 0 }
+
 // rollOn moves what renews by itself past today, with a history entry.
 func (s *Server) rollOn(ctx context.Context, uid int64, list []store.Renewal) []store.Renewal {
 	today := store.Today()
 	for i, r := range list {
-		if !r.AutoRenews || r.RenewN <= 0 || r.ExpiresOn == "" || r.ExpiresOn >= today || r.Archived {
+		if !renewsItself(r) || r.ExpiresOn == "" || r.ExpiresOn >= today || r.Archived {
 			continue
 		}
 		next := r.ExpiresOn

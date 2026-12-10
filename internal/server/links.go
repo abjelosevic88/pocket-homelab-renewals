@@ -35,8 +35,10 @@ var portable = &core.Portable{
 
 // capabilities are what Pocket Search, Pocket Day and Pocket Hub may ask
 // Renewals (docs/capabilities.md in pocket-homelab-core); Register adds the
-// pocket:* offers. The routes are in capabilities.go. They read only this
-// app's own list: what was found in the other apps is already kept here.
+// pocket:* offers. The routes are in capabilities.go and waiting.go. They
+// read only this app's own list: what was found in the other apps is already
+// kept here. Only two of them change anything: capture adds a renewal, and
+// a decision does one of waitingList's actions to one that waits.
 var capabilities = core.Capabilities{
 	Search: &core.Searchable{What: "Everything that runs out, by name, kind, holder, provider and notes",
 		Kinds: searchKinds(), Bangs: []string{"renewals", "renew", "expires"}},
@@ -45,6 +47,7 @@ var capabilities = core.Capabilities{
 	Widget: &core.Widget{Title: "Renewals", What: "What has run out and what runs out in the next 60 days"},
 	Capture: &core.QuickCapture{Kinds: []core.CaptureKind{{Kind: "renewal", Label: "Renewal",
 		What: "Something that runs out, with its date: \"Domain bjelke.org 2027-03-01\"", Fields: []string{"date"}}}},
+	Waiting: waitingList,
 }
 
 type linkRoute struct {

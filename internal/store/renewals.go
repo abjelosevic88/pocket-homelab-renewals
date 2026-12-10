@@ -126,6 +126,24 @@ func (s *Store) GetRenewal(ctx context.Context, uid, id int64) (*Renewal, error)
 	return scanRenewal(s.DB.QueryRowContext(ctx, `SELECT `+renewalCols+` FROM renewals r WHERE r.user_id = ? AND r.id = ?`, uid, id))
 }
 
+// GetRenewalTx reads one of a person's renewals as a transaction sees it.
+func (s *Store) GetRenewalTx(ctx context.Context, tx *sql.Tx, uid, id int64) (*Renewal, error) {
+	return scanRenewal(tx.QueryRowContext(ctx, `SELECT `+renewalCols+` FROM renewals r WHERE r.user_id = ? AND r.id = ?`, uid, id))
+}
+
+// First runs at the start of a write's transaction, before anything is
+// written: it can look once more (through tx, never the Store: the pool has
+// one connection) and keep a receipt with the write. Its error leaves
+// everything as it was.
+type First func(tx *sql.Tx) error
+
+func (f First) run(tx *sql.Tx) error {
+	if f == nil {
+		return nil
+	}
+	return f(tx)
+}
+
 // RenewalBySource finds the renewal made from a source item.
 func (s *Store) RenewalBySource(ctx context.Context, uid int64, ref string) (*Renewal, error) {
 	if ref == "" {
@@ -212,8 +230,22 @@ func nullCost(c *int64) any {
 // UpdateRenewal saves the editable fields. A changed date resets the
 // reminders and the calendar event.
 func (s *Store) UpdateRenewal(ctx context.Context, uid int64, r *Renewal) error {
+	return s.UpdateRenewalWith(ctx, uid, r, nil)
+}
+
+// UpdateRenewalWith is UpdateRenewal after first, in one transaction; first
+// may still change r (it is saved as it is once first returns).
+func (s *Store) UpdateRenewalWith(ctx context.Context, uid int64, r *Renewal, first First) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := first.run(tx); err != nil {
+		return err
+	}
 	r.clean()
-	res, err := s.DB.ExecContext(ctx, `UPDATE renewals SET title = ?, kind = ?, holder = ?, provider = ?, number = ?, issued_on = ?,
+	res, err := tx.ExecContext(ctx, `UPDATE renewals SET title = ?, kind = ?, holder = ?, provider = ?, number = ?, issued_on = ?,
 		notified_days = CASE WHEN expires_on <> ? THEN NULL ELSE notified_days END, cal_synced = '',
 		expires_on = ?, renew_n = ?, renew_unit = ?, auto_renews = ?, remind_days = ?, lead_days = ?, cost = ?, currency = ?, renew_url = ?, notes = ?,
 		document_id = ?, document_title = ?, contact_id = ?, contact_name = ?, archived = ?, needs_check = ?, source_url = ?, updated_at = ?
@@ -227,6 +259,9 @@ func (s *Store) UpdateRenewal(ctx context.Context, uid int64, r *Renewal) error 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	got, err := s.GetRenewal(ctx, uid, r.ID)
 	if err == nil {
 		*r = *got
@@ -237,15 +272,23 @@ func (s *Store) UpdateRenewal(ctx context.Context, uid int64, r *Renewal) error 
 // DeleteRenewal removes a renewal; one that was found in another app is
 // remembered, so the next scan does not bring it back.
 func (s *Store) DeleteRenewal(ctx context.Context, uid, id int64) (*Renewal, error) {
-	r, err := s.GetRenewal(ctx, uid, id)
-	if err != nil {
-		return nil, err
-	}
+	return s.DeleteRenewalWith(ctx, uid, id, nil)
+}
+
+// DeleteRenewalWith is DeleteRenewal after first, in one transaction.
+func (s *Store) DeleteRenewalWith(ctx context.Context, uid, id int64, first First) (*Renewal, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	if err := first.run(tx); err != nil {
+		return nil, err
+	}
+	r, err := s.GetRenewalTx(ctx, tx, uid, id)
+	if err != nil {
+		return nil, err
+	}
 	if r.SourceRef != "" {
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO dismissed (user_id, source_ref, title) VALUES (?, ?, ?)`, uid, r.SourceRef, r.Title); err != nil {
 			return nil, err
@@ -259,6 +302,11 @@ func (s *Store) DeleteRenewal(ctx context.Context, uid, id int64) (*Renewal, err
 
 // SetChecked marks found renewals as looked at (ids nil = all of them).
 func (s *Store) SetChecked(ctx context.Context, uid int64, ids []int64) (int, error) {
+	return s.SetCheckedWith(ctx, uid, ids, nil)
+}
+
+// SetCheckedWith is SetChecked after first, in one transaction.
+func (s *Store) SetCheckedWith(ctx context.Context, uid int64, ids []int64, first First) (int, error) {
 	q := `UPDATE renewals SET needs_check = 0, updated_at = ? WHERE user_id = ? AND needs_check = 1`
 	args := []any{Now(), uid}
 	if ids != nil {
@@ -270,12 +318,20 @@ func (s *Store) SetChecked(ctx context.Context, uid int64, ids []int64) (int, er
 			args = append(args, id)
 		}
 	}
-	res, err := s.DB.ExecContext(ctx, q, args...)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := first.run(tx); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, q, args...)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
-	return int(n), nil
+	return int(n), tx.Commit()
 }
 
 // SetNotified remembers the last reminder sent.
@@ -316,11 +372,19 @@ func (s *Store) TaskIDs(ctx context.Context, uid int64) (map[int64]bool, error) 
 
 // Renew moves a renewal to its new date and writes the history, in one go.
 func (s *Store) Renew(ctx context.Context, uid int64, r *Renewal, h *History) error {
+	return s.RenewWith(ctx, uid, r, h, nil)
+}
+
+// RenewWith is Renew after first, in one transaction.
+func (s *Store) RenewWith(ctx context.Context, uid int64, r *Renewal, h *History, first First) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	if err := first.run(tx); err != nil {
+		return err
+	}
 	h.OldExpires = r.ExpiresOn
 	if h.Currency == "" {
 		h.Currency = r.Currency

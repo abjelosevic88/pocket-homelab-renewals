@@ -69,7 +69,7 @@ Renewals offers `renewals:read` (overview, due, day, search, travel, kinds, hold
 
 ## Pocket Search, Pocket Day and Pocket Hub
 
-Renewals answers the four routes every Pocket app can offer (`docs/capabilities.md` in Pocket Core), so Pocket Search, Pocket Day and Pocket Hub find it on their own. Each has its own link scope that opens that one route and nothing else; a signed-in person or a personal token can call them too. Addresses (`url`) are paths in the app (`/r/{id}`). They read only this app's own list: what was found in Wallet, Rentals, Tasks and the other apps is already kept here, so none of them is asked.
+Renewals answers the routes every Pocket app can offer (`docs/capabilities.md` in Pocket Core), so Pocket Search, Pocket Day and Pocket Hub find it on their own. Each has its own link scope that opens that one route and nothing else; a signed-in person or a personal token can call them too. Addresses (`url`) are paths in the app (`/r/{id}`). They read only this app's own list: what was found in Wallet, Rentals, Tasks and the other apps is already kept here, so none of them is asked.
 
 | Route | Scope | What |
 |---|---|---|
@@ -77,6 +77,22 @@ Renewals answers the four routes every Pocket app can offer (`docs/capabilities.
 | `GET /pocket/day/{date}` | `pocket:day` | `{date, summary, items}`: what runs out or renews that day, what ran out that day and was renewed later, and what was renewed that day (`done`). An item has `title`, `sub` ("Renews today", "Renewed until 2036-05-01"), `kind` (expires, renews, expired, renewed), `amount` and `currency` when a cost is known, `url`. `summary` is "Car insurance renews today, 320 EUR" or "2 renewals due today, 1 done" |
 | `GET /pocket/widget` | `pocket:widget` | `{line, metrics, items, url}`: what has run out first, then the next 60 days, with `detail` "in 12 days · 320 EUR". `line` is "Passport expires in 40 days" (empty when nothing is close); `metrics` are Expired, Next 60 days and A year (what everything costs in a year, as on the Overview) |
 | `POST /pocket/capture` | `pocket:capture` | `{request_id, kind: "renewal", text, date}` adds a renewal and answers `201 {id, title, url}`. "Domain bjelke.org 2027-03-01" is kept as "Domain bjelke.org" running out on that date; `date` wins over a date in the line, and without either it is kept with no date. The kind is guessed from the words (else "Something else") with its usual term; more lines become the notes. It is the person's own (`source: web`), so the app that passed it on cannot change it. The same `request_id` again answers the same and adds nothing |
+| `GET /pocket/waiting?limit` | `pocket:waiting` | `{total, url, items, kinds}`: what waits for you, for Hub's "Needs you" list. First what has run out, longest ago first (`kind: "renewal"`, `detail` "Expired 12 days ago · Insurance", `since` the day it ran out), then what was found in another app and not checked yet (`kind: "found"`, `detail` "Expires on 2027-07-08 · found in Pocket Home", `text` how it was found, `since` when it was added). `total` counts all of them, `items` holds the first `limit` (20 unless asked, at most 50), `url` is `/all?status=expired` (or `/all?status=check` when nothing has run out), `kinds` says what can be done about each kind |
+| `POST /pocket/waiting` | `pocket:decide` | `{request_id, kind, id, action, value}` does one thing to one renewal that waits and answers `{line, waiting, url}`. For `renewal`: `renewed` with `value` the new end date (`YYYY-MM-DD`, after today), or `archive`. For `found`: `keep`, or `dismiss`. `404 {"error": "this no longer waits"}` for anything that is not on your list now; `400` with a sentence for a date that is not in the future. The same `request_id` again answers the same and does nothing |
+
+What waits is what the app itself shows as needing you, each renewal once:
+
+- **Found, to check** (`needs_check`, the Overview's tile and `/renewals?status=check`): `found`.
+- **Expired** (`status: expired`, the Overview's tile and `/renewals?status=expired`): `renewal`. Two things in that pile are not listed as `renewal`: one that is still to check waits as `found` first and, once kept, as `renewal` (the answer to `keep` then has `waiting: true`); and what renews by itself (`auto_renews` with a term), which the daily check moves on. Coming up, no date and archived do not wait.
+
+Each action is the app's own button, run through the same code, and only on a renewal of the person the request acts for:
+
+- `renewed` is `POST /renewals/{id}/renew` with only the new end date: renewed today, a history entry with what a renewal usually costs, booked in Pocket Money when "Create a transaction by default" is on, `renewals.renewed` on the bus.
+- `archive` is the "Archived" tick under Edit (`PUT /renewals/{id}` with `archived: true`): kept with its history, no more reminders.
+- `keep` is "It is right" (`POST /renewals/checked` for that one).
+- `dismiss` is Delete (`DELETE /renewals/{id}`): it goes, its source item is remembered so scans do not add it again, and `POST /dismissed/restore` ("Allow again" under Find in my apps) lets the next scan bring it back. A renewal marked `needs_check` by hand has no source item to remember, so it is offered `keep` only (`actions: ["keep"]`).
+
+A `pocket:decide` link reaches every waiting renewal of its person, also the ones another app's scan added: the person chose the action. That differs from `renewals:write`, where an app acts on its own and may change only what it added.
 
 It uses Pocket Documents (`documents:read`, `events:read`), Pocket Home (`home:read`, `events:read`), Pocket Garage (`vehicles:read`, `events:read`), Pocket Inventory (`items:read`, `events:read`), Pocket Monitoring (`monitoring:read`, `events:read`), Pocket Money (`accounts:read`, `transactions:read`, `transactions:write`, `events:read`), Pocket Wealth (`wealth:read`, `events:read`), Pocket Pets (`pets:read`, `events:read`), Pocket Wallet (`wallet:read`, `events:read`), Pocket Rentals (`rentals:read`, `events:read`), Pocket Email (`mail:read`), Pocket Travel (`trips:read`), Pocket Calendar (`calendar:read`, `calendar:write`), Pocket Tasks (`tasks:read`, `tasks:write`, `events:read`), Pocket Contacts (`contacts:read`) and Pocket AI inference.
 

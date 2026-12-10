@@ -329,14 +329,24 @@ func (s *Server) handleDeleteRenewal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "this Pocket Core link may only change what its own app added")
 		return
 	}
-	if _, err := s.store.DeleteRenewal(ctx, uid, rn.ID); err != nil {
+	if err := s.deleteRenewal(ctx, uid, rn, nil); err != nil {
 		s.fail(w, err, "delete renewal")
 		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteRenewal removes a renewal and its event in Pocket Calendar; one that
+// was found in another app is remembered, so scans do not add it again
+// (Find in my apps lists those, with "Allow again").
+func (s *Server) deleteRenewal(ctx context.Context, uid int64, rn *store.Renewal, first store.First) error {
+	if _, err := s.store.DeleteRenewalWith(ctx, uid, rn.ID, first); err != nil {
+		return err
 	}
 	if rn.CalEventID != nil {
 		s.dropCalendarEvents(uid, []store.Renewal{*rn})
 	}
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 // suggestNext is the new date a renewal usually gets: one term on from the
@@ -367,16 +377,7 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "this Pocket Core link may only change what its own app added")
 		return
 	}
-	var in struct {
-		RenewedOn string `json:"renewed_on"`
-		ExpiresOn string `json:"expires_on"`
-		Cost      *int64 `json:"cost"`
-		Currency  string `json:"currency"`
-		Note      string `json:"note"`
-		Money     *bool  `json:"money"`
-		Number    string `json:"number"`
-		IssuedOn  string `json:"issued_on"`
-	}
+	var in renewInput
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
@@ -395,6 +396,38 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "dates are YYYY-MM-DD")
 		return
 	}
+	h, money, err := s.renew(ctx, uid, rn, in, nil)
+	if err != nil {
+		s.fail(w, err, "renew")
+		return
+	}
+	out := map[string]any{"renewal": s.dress(ctx, uid, []store.Renewal{*rn})[0], "history": h}
+	if money != nil {
+		out["money"] = *money
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// renewInput is what "Renewed" takes: the day and the new end date (both
+// checked by the caller), and what may be left out: the cost (default: what
+// a renewal usually costs), a note, a new number and issue date, and whether
+// to book the cost in Pocket Money (default: the person's setting).
+type renewInput struct {
+	RenewedOn string `json:"renewed_on"`
+	ExpiresOn string `json:"expires_on"`
+	Cost      *int64 `json:"cost"`
+	Currency  string `json:"currency"`
+	Note      string `json:"note"`
+	Money     *bool  `json:"money"`
+	Number    string `json:"number"`
+	IssuedOn  string `json:"issued_on"`
+}
+
+// renew records one renewal as the person: the history entry and the new
+// date in one go, the cost in Pocket Money when wanted, renewals.renewed on
+// the bus and the calendar. The "Renewed" form, the API and a decision made
+// in Pocket Hub (waiting.go) all come through here.
+func (s *Server) renew(ctx context.Context, uid int64, rn *store.Renewal, in renewInput, first store.First) (*store.History, *moneyResult, error) {
 	h := &store.History{RenewedOn: in.RenewedOn, NewExpires: in.ExpiresOn, Note: strings.TrimSpace(in.Note), Currency: rn.Currency}
 	if c := cleanCurrency(in.Currency); c != "" {
 		h.Currency = c
@@ -416,20 +449,19 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = s.store.UpdateRenewal(ctx, uid, rn)
 	}
-	if err := s.store.Renew(ctx, uid, rn, h); err != nil {
-		s.fail(w, err, "renew")
-		return
+	if err := s.store.RenewWith(ctx, uid, rn, h, first); err != nil {
+		return nil, nil, err
 	}
-	out := map[string]any{"renewal": s.dress(ctx, uid, []store.Renewal{*rn})[0], "history": h}
+	var money *moneyResult
 	if h.Cost > 0 && s.wantsMoney(ctx, uid, in.Money) {
 		m := s.bookRenewal(ctx, uid, rn, h)
-		out["money"] = m
+		money = &m
 	}
 	p := renewalPayload(rn)
 	p["old_expires"], p["cost"], p["currency"] = h.OldExpires, h.Cost, h.Currency
 	s.publish(ctx, uid, "renewals.renewed", "renewal:"+itoa(rn.ID), p)
 	s.syncCalendarSoon(uid)
-	writeJSON(w, http.StatusOK, out)
+	return h, money, nil
 }
 
 // handleHistoryMoney books an earlier renewal's cost in Pocket Money.
